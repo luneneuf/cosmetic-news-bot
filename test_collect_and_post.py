@@ -152,6 +152,54 @@ def test_broad_dup_empty_seen_is_safe() -> None:
     check("seen 없으면 False", not c.is_dup_by_broad_entities(HEO_A, _norm([1.0, 0.0]), [], np.empty((0, 2), dtype=np.float32)))
 
 
+# ── 채널 F: LLM 동일 사건 판정 (LLM 호출은 대체) ─────────────
+
+def _run_llm_dup(sim: float, verdict: bool, batch: bool = False) -> tuple[bool, list]:
+    calls: list = []
+    original = c.llm_is_same_event
+    c.llm_is_same_event = lambda item, others: calls.append(others) or verdict
+    try:
+        new_vec = _norm([1.0, 0.0])
+        old_vec = _gray_vec(new_vec, sim)
+        old = {"title": "임정현 화해 CEO \"리뷰 중심으로 앱 개편\"", "description": "성수동 기자간담회"}
+        item = {"title": "13년 쌓은 K뷰티 데이터…화해, 글로벌 공략", "description": ""}
+        if batch:
+            result = c.is_dup_by_llm(item, new_vec, [], np.empty((0, 2), dtype=np.float32), {},
+                                     [{"item": old, "title_vec": old_vec}])
+        else:
+            result = c.is_dup_by_llm(item, new_vec, [old["title"]], np.array([old_vec]),
+                                     {old["title"]: old["description"]}, [])
+        return result, calls
+    finally:
+        c.llm_is_same_event = original
+
+
+def test_llm_dup_asks_for_close_neighbor() -> None:
+    print("test_llm_dup_asks_for_close_neighbor")
+    for batch in (False, True):
+        result, calls = _run_llm_dup(0.55, True, batch)
+        check(f"가까운 이웃 + LLM 중복 → 차단 (batch={batch})", result and len(calls) == 1)
+        check(f"이웃 본문 전달 (batch={batch})", calls[0][0]["description"] == "성수동 기자간담회")
+
+
+def test_llm_dup_skips_call_for_far_titles() -> None:
+    print("test_llm_dup_skips_call_for_far_titles")
+    result, calls = _run_llm_dup(0.2, True)
+    check("floor 미만이면 호출 없이 유지", not result and not calls)
+
+
+def test_llm_failure_keeps_article() -> None:
+    print("test_llm_failure_keeps_article")
+    original = c.requests.post
+    def _boom(*a, **k):
+        raise RuntimeError("down")
+    c.requests.post = _boom
+    try:
+        check("API 실패 시 유지", not c.llm_is_same_event({"title": "가"}, [{"title": "나"}]))
+    finally:
+        c.requests.post = original
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for t in tests:

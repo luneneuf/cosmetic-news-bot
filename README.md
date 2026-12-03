@@ -68,6 +68,8 @@ OpenAI `text-embedding-3-small` 512차원. 하나라도 걸리면 중복 판정 
 | C | 제목 핵심어 Jaccard (조사 제거) | ≥ 0.40 | 언론사별 제목 변형 |
 | D | 제목 임베딩 회색지대 + 변별 고유명사 2개 공유 | 0.66~0.72 | 같은 사건, 마케팅 앵글만 다른 기사 |
 
+**채널 F (LLM 판정)**: 위 채널을 모두 통과해도 제목 임베딩 ≥ 0.45인 최근 기사(최근 300건 + 같은 batch)가 있으면 가까운 5건과 함께 `gpt-4o-mini`에 같은 사건인지 묻는다. 호출 실패 시 게시.
+
 기존 seen 대비 + 같은 batch 내 후보끼리 양쪽 모두 적용. embedding API 장애 시 키워드 dedup만으로 강등 운행 (그 사이클 게시 0건 방지). 임계값 상수는 `collect_and_post.py` 상단.
 
 ### State (GitHub Actions Cache)
