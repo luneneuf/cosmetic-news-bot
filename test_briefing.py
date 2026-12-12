@@ -190,6 +190,54 @@ def test_load_recent_posts_time_filter() -> None:
     check("24h 이내만 반환", titles == ["최근"], f"titles={titles}")
 
 
+def test_post_window_bounds() -> None:
+    kst = b.KST
+    def at(h: int, m: int = 0) -> datetime:
+        return datetime(2026, 12, 12, h, m, tzinfo=kst)
+    check("window: 06:59 밖", not b.within_post_window(at(6, 59)))
+    check("window: 07:00 안", b.within_post_window(at(7, 0)))
+    check("window: 08:00 안", b.within_post_window(at(8, 0)))
+    check("window: 11:59 안", b.within_post_window(at(11, 59)))
+    check("window: 12:00 밖", not b.within_post_window(at(12, 0)))
+    check("window: 21:01 밖 (밀린 cron)", not b.within_post_window(at(21, 1)))
+    check("window: 00:30 밖 (자정 넘어 도착)", not b.within_post_window(at(0, 30)))
+    # UTC 시각이 들어와도 KST로 환산해 판정
+    utc_2300 = datetime(2026, 12, 11, 23, 0, tzinfo=timezone.utc)  # = KST 08:00
+    check("window: UTC 23:00 = KST 08:00 안", b.within_post_window(utc_2300))
+
+
+def test_main_skips_outside_window_without_posting() -> None:
+    calls: list[str] = []
+    saved = (b.OPENAI_API_KEY, b.BRIEFING_WEBHOOK, b.DRY_RUN, b.FORCE, b.BRIEFING_MODE,
+             b.within_post_window, b.post_to_slack, b.load_recent_posts, b.POSTED_MARKER_PATH)
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            b.OPENAI_API_KEY = "dummy"
+            b.BRIEFING_WEBHOOK = "https://example.invalid/hook"
+            b.DRY_RUN = False
+            b.FORCE = False
+            b.BRIEFING_MODE = "briefing"
+            b.POSTED_MARKER_PATH = b.Path(d) / "briefing_posted.marker"
+            b.within_post_window = lambda now=None: False
+            b.post_to_slack = lambda text: calls.append(text)
+            b.load_recent_posts = lambda hours=24: calls.append("load") or []
+            rc = b.main()
+            check("outside window: rc 0", rc == 0, str(rc))
+            check("outside window: 수집·게시 안 함", calls == [], str(calls))
+            check("outside window: 표식 없음", not b.POSTED_MARKER_PATH.exists())
+
+            # FORCE면 시간창 무시 → 한산한 날 경로로 게시 + 표식 생성
+            b.FORCE = True
+            b.load_recent_posts = lambda hours=24: [{"title": "t", "url": "u"}]
+            rc = b.main()
+            check("force: rc 0", rc == 0, str(rc))
+            check("force: 게시 1회", len(calls) == 1, str(calls))
+            check("force: 표식 생성", b.POSTED_MARKER_PATH.exists())
+        finally:
+            (b.OPENAI_API_KEY, b.BRIEFING_WEBHOOK, b.DRY_RUN, b.FORCE, b.BRIEFING_MODE,
+             b.within_post_window, b.post_to_slack, b.load_recent_posts, b.POSTED_MARKER_PATH) = saved
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for t in tests:

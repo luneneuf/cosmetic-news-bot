@@ -38,6 +38,19 @@ LAKA_SLACK_CHANNEL = os.environ.get("LAKA_SLACK_CHANNEL", "#cosmetic-news-briefi
 # 드라이런 — Slack에 게시하지 않고 결과만 로그 출력 (1/true/yes)
 DRY_RUN = os.environ.get("BRIEFING_DRY_RUN", "").strip().lower() in ("1", "true", "yes")
 
+# ── 하루 1회 게시 보장 ───────────────────────────────────────
+# 트리거를 여러 개(Apps Script dispatch 여러 번 + GitHub cron 백업) 두고
+# 실제 게시는 하루 한 번만 한다. "오늘 이미 게시" 판정은 워크플로가
+# Actions 캐시 키 morning-briefing-posted-<KST 날짜>로 하고,
+# 이 스크립트는 게시에 성공하면 POSTED_MARKER_PATH를 남겨 그 캐시를 만들게 한다.
+POSTED_MARKER_PATH = Path("briefing_posted.marker")
+# 게시 시간창 (KST, [시작, 마감) 시). GitHub cron이 몇 시간씩 밀려 저녁에
+# 도착한 실행이나, 자정 넘어 도착한 실행이 "아침 브리핑"을 올리지 않게 막는다.
+POST_WINDOW_START_HOUR = int(os.environ.get("BRIEFING_WINDOW_START_HOUR", "7"))
+POST_WINDOW_END_HOUR = int(os.environ.get("BRIEFING_WINDOW_END_HOUR", "12"))
+# 수동 실행용 — 시간창을 무시하고 게시 (1/true/yes)
+FORCE = os.environ.get("BRIEFING_FORCE", "").strip().lower() in ("1", "true", "yes")
+
 LOOKBACK_HOURS = 24
 TARGET_COUNT = 10
 MAX_ROUNDS = 3
@@ -746,6 +759,17 @@ def post_to_slack(text: str) -> None:
         raise RuntimeError("Slack 게시 실패 — 설정된 모든 채널 실패")
 
 
+def within_post_window(now: datetime | None = None) -> bool:
+    """KST 기준 게시 시간창 [START, END) 안이면 True."""
+    now = (now or datetime.now(KST)).astimezone(KST)
+    return POST_WINDOW_START_HOUR <= now.hour < POST_WINDOW_END_HOUR
+
+
+def mark_posted() -> None:
+    """게시 성공 표식 — 워크플로가 이 파일을 보고 '오늘 게시됨' 캐시를 저장한다."""
+    POSTED_MARKER_PATH.write_text(datetime.now(KST).isoformat() + "\n", encoding="utf-8")
+
+
 # ─────────────────────────────────────────────────────────────
 # Entry point
 
@@ -772,6 +796,13 @@ def main() -> int:
     if BRIEFING_MODE == "review":
         return run_review()
 
+    # 시간창 밖에 도착한 실행(크게 밀린 cron 등)은 게시 없이 정상 종료.
+    # 드라이런·강제 실행은 시간창을 무시한다.
+    if not (DRY_RUN or FORCE) and not within_post_window():
+        now = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
+        print(f"[SKIP] 게시 시간창({POST_WINDOW_START_HOUR:02d}~{POST_WINDOW_END_HOUR:02d}시 KST) 밖 실행 — {now}, 게시 생략", file=sys.stderr)
+        return 0
+
     if not OPENAI_API_KEY:
         print("ERROR: OPENAI_API_KEY not set", file=sys.stderr)
         return 1
@@ -794,6 +825,7 @@ def main() -> int:
             print(text, file=sys.stderr)
             return 0
         post_to_slack(text)
+        mark_posted()
         print(f"light briefing posted: {len(items)} items (큐레이션 생략)", file=sys.stderr)
         return 0
 
@@ -816,6 +848,7 @@ def main() -> int:
         return 0
 
     post_to_slack(text)
+    mark_posted()
     append_category_stats(final)  # 분포 누적 (주간 점검용)
     print(f"briefing posted: {len(final)} items", file=sys.stderr)
     return 0

@@ -9,6 +9,15 @@ on:
         description: 'Slack 미게시 — 로그로만 결과 확인'
         type: boolean
         default: false
+      force:
+        description: '오늘 이미 게시했거나 시간창(07~12시 KST) 밖이어도 게시'
+        type: boolean
+        default: false
+
+# 하루 1회 게시 보장: 트리거(Apps Script dispatch 여러 번 + 아래 cron 백업)는
+# 몇 번 와도 되고, 실제 게시는 그날 첫 성공 1회뿐. 판정은 캐시 키
+# morning-briefing-posted-<KST 날짜> 존재 여부. concurrency가 실행을 직렬화하므로
+# 앞 실행이 표식을 저장한 뒤에 다음 실행이 확인한다.
 
 permissions:
   contents: read
@@ -21,7 +30,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      date: ${{ steps.day.outputs.date }}
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: KST 날짜
+        id: day
+        run: echo "date=$(TZ=Asia/Seoul date +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: 오늘 게시 여부 확인
+        id: posted
+        uses: actions/cache/restore@v4
+        with:
+          path: briefing_posted.marker
+          key: morning-briefing-posted-${{ steps.day.outputs.date }}
+          lookup-only: true
+
+      - name: 실행 여부 결정
+        id: decide
+        env:
+          HIT: ${{ steps.posted.outputs.cache-hit }}
+          DRY: ${{ inputs.dry_run }}
+          FORCE: ${{ inputs.force }}
+          DAY: ${{ steps.day.outputs.date }}
+        run: |
+          if [ "$HIT" = "true" ] && [ "$DRY" != "true" ] && [ "$FORCE" != "true" ]; then
+            echo "::notice::$DAY 브리핑 이미 게시됨 — 이번 실행은 건너뜀"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   briefing:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -65,7 +110,15 @@ jobs:
           LAKA_SLACK_CHANNEL: ${{ secrets.LAKA_SLACK_CHANNEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           BRIEFING_DRY_RUN: ${{ inputs.dry_run }}
+          BRIEFING_FORCE: ${{ inputs.force }}
         run: python briefing.py
+
+      - name: 오늘 게시 표식 저장
+        if: always() && hashFiles('briefing_posted.marker') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: briefing_posted.marker
+          key: morning-briefing-posted-${{ needs.gate.outputs.date }}
 
       - name: Save category_stats (독립 캐시)
         if: always()
